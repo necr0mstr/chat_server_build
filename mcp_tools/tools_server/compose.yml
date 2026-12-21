@@ -14,19 +14,19 @@ services:
       - RUNNER_URL=http://sandbox-runner:8080
       - RUNNER_TOKEN=${RUNNER_TOKEN:?set RUNNER_TOKEN in .env}
     volumes:
-      - /home/ai-worker/mcp_server/mcp-workspace:/workspace:rw
+      - /home/ai-worker/ai-workspace:/workspace:rw
     command:
       - python
       - -c
       - |
         import sys
         sys.path.insert(0, '/app')
-        import server
+        from server_apps import mcp
         from mcp.server.transport_security import TransportSecuritySettings
-        server.mcp.settings.host = '0.0.0.0'
-        server.mcp.settings.port = 8001
-        server.mcp.settings.transport_security = TransportSecuritySettings(enable_dns_rebinding_protection=False)
-        server.mcp.run(transport='streamable-http')
+        mcp.settings.host = '0.0.0.0'
+        mcp.settings.port = 8001
+        mcp.settings.transport_security = TransportSecuritySettings(enable_dns_rebinding_protection=False)
+        mcp.run(transport='streamable-http')
 
 networks:
   ai-tools:
@@ -34,3 +34,4 @@ networks:
   runner_ctl:
     external: true       # created by mcp_tools/runner
     name: runner_ctl
+

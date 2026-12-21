@@ -5,8 +5,16 @@ archive extraction, web search, and loop detection.
 
 ## Files
 - `compose.yml`: the `llama-mcp-native` service, container name `chatbox_mcp`
-- `Dockerfile`: builds `mcp_tools:latest`, with `server.py` copied in at build time
-- `server.py`: all the tools
+- `Dockerfile`: builds `mcp_tools:latest`, with `server_apps/` copied in at build time
+- `server_apps/`: the MCP tools package (modular split of the server)
+  - `__init__.py`: package entry point — imports all modules and runs the FastMCP server
+  - `core.py`: FastMCP instance, constants, and shared configuration
+  - `filesystem.py`: file system operations (list, read, write, move, delete)
+  - `code_tools.py`: viewing, editing, validation, linting, and outlining Python files
+  - `text_utils.py`: stats, transforms, JSON path access, math evaluation, time
+  - `network.py`: web search via SearXNG, SSRF-protected page fetching
+  - `archive_tools.py`: sandboxed code execution and safe archive extraction
+  - `loop_guard.py`: detection, reporting, and enforcement for repeated tool calls
 - `.env`: holds `RUNNER_TOKEN`. Must match `mcp_tools/runner/.env`.
 
 ## Networks
@@ -15,22 +23,22 @@ archive extraction, web search, and loop detection.
 - `runner_ctl` (external, created by `mcp_tools/runner`): used only to reach `sandbox-runner`.
 
 ## Storage
-- Workspace: `/home/ai-worker/mcp_server/mcp-workspace` (mounted at `/workspace`)
+- Workspace: `/home/ai-worker/ai-workspace` (mounted at `/workspace`)
 - Loop reports, edit backups, and extracted archives are kept inside the workspace.
 
 ## Commands
 ```bash
 cd ~/chat_server_build/mcp_tools/tools_server
-docker compose up -d --build     # rebuild after any change to server.py, then restart
+docker compose up -d --build     # rebuild after any change to server_apps/, then restart
 docker compose logs -f
 ```
 
-`server.py` is copied into the image, so the image must be rebuilt after each edit.
-Do not add a mount for `server.py`, because a mount would hide the copy in the image.
+`server_apps/` is copied into the image, so the image must be rebuilt after each edit.
+Do not add a mount for `server_apps/`, because a mount would hide the copy in the image.
 
 ## Checks
 ```bash
-docker exec chatbox_mcp grep -c "def delete_between" /app/server.py     # 1 means current code
+docker exec chatbox_mcp grep -c "def delete_between" /app/server_apps/code_tools.py     # 1 means current code
 docker exec chatbox_mcp printenv RUNNER_TOKEN | sha256sum               # matches sandbox-runner
 docker exec llama-chatbox getent hosts llama-mcp-native                 # one IP, chatbox_mcp's
 ```
