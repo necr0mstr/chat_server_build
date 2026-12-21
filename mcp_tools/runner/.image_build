@@ -1,0 +1,17 @@
+cd ~/chat_server_build/mcp_tools/runner
+
+# 1. Build the sandbox image the runner will launch
+docker build -t sandbox-python:libs ../sandbox-pillow
+
+# 2. Stop the old runner and clear out the stale network from before
+docker compose down
+docker network ls --format '{{.Name}}' | grep runner_ctl     # any old runner_* entries
+docker network rm runner_runner_ctl 2>/dev/null               # if it appears above
+
+# 3. Build and start
+docker compose up -d --build
+
+# 4. Verify
+docker network inspect runner_ctl --format 'internal={{.Internal}}'   # expect internal=true
+docker exec sandbox-runner printenv SANDBOX_PYTHON_IMAGE              # expect sandbox-python:libs
+docker logs --tail 20 sandbox-runner
