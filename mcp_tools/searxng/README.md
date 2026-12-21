@@ -31,5 +31,5 @@ It should print a number of results. HTTP 403 usually means `json` was removed f
 - Only one container may answer to `searxng` on `ai-tools`. Remove any old copies.
 
 ## Create new secret
-- echo "SEARXNG_SECRET=$(openssl rand -hex 32)" > .env
-- chmod 600 .env
+- `echo "SEARXNG_SECRET=$(openssl rand -hex 32)" > .env`
+- `chmod 600 .env`
