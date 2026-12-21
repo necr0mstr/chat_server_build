@@ -1,0 +1,31 @@
+# Sandbox runner: the only container with Docker access. Joins runner_ctl only.
+# Build and start from this folder:  docker compose up -d --build
+services:
+  sandbox-runner:
+    build: .
+    image: sandbox-runner:latest
+    container_name: sandbox-runner
+    restart: unless-stopped
+    networks:
+      - runner_ctl
+    environment:
+      - RUNNER_TOKEN=${RUNNER_TOKEN:?set RUNNER_TOKEN in .env}
+      - SANDBOX_RUNTIME=runc
+      - SANDBOX_PYTHON_IMAGE=sandbox-python:libs
+      - JOBS_DIR=/srv/sandbox-jobs
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /srv/sandbox-jobs:/srv/sandbox-jobs   # same path on host and in container
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+networks:
+  runner_ctl:
+    name: runner_ctl     # fixed name so other projects can join it
+    internal: true       # no route off the host
+

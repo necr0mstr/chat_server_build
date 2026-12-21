@@ -1,0 +1,49 @@
+services:
+  llama-router:
+    image: llama-router:latest
+    container_name: llama-chatbox
+    restart: unless-stopped
+    networks:
+      - ai-tools
+    ports:
+      - "100.104.129.101:8080:8080"
+    volumes:
+      - /srv/ai/models/router_models:/models:ro
+      - /srv/ai/models/models.ini:/models.ini:ro
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    command:
+      - --models-dir
+      - /models
+      - --models-preset
+      - /models.ini
+      # rest unchanged, with -c 65536 removed
+      - --models-max
+      - "1"
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8080"
+      - -ngl
+      - "99"
+      - -fa
+      - "on"
+      - --context-shift
+      - --keep
+      - "4096"
+      - --jinja
+      - --ui-mcp-proxy
+      - --ui-mcp-proxy-allow-private-urls
+      - --allow-unauthenticated-tools
+      - --cors-origins
+      - "http://100.104.129.101:8080"
+      - --sleep-idle-seconds
+      - "90"
+networks:
+  ai-tools:
+    external: true

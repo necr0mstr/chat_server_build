@@ -1,0 +1,18 @@
+## -- Bring up container -- docker compose up -d
+
+services:
+  searxng:
+    image: searxng/searxng:latest
+    container_name: searxng
+    restart: unless-stopped
+    networks:
+      - ai-tools
+    volumes:
+      - ./settings.yml:/etc/searxng/settings.yml:ro
+    environment:
+      - SEARXNG_SECRET=${SEARXNG_SECRET:?set SEARXNG_SECRET in .env}
+      - SEARXNG_BASE_URL=http://searxng:8080/
+
+networks:
+  ai-tools:
+    external: true

@@ -1,0 +1,17 @@
+use_default_settings: true
+
+general:
+  instance_name: "private-search"
+
+search:
+  safe_search: 1
+  formats:
+    - html
+    - json
+
+server:
+  # The limiter needs Redis; this instance is internal-only so it is disabled.
+  limiter: false
+  public_instance: false
+  image_proxy: false
+  # The secret key is supplied through the SEARXNG_SECRET environment variable.

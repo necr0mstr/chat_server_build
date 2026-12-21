@@ -1,0 +1,36 @@
+# MCP tools server. Build and start from this folder: docker compose up -d --build
+services:
+  llama-mcp-native:
+    build: .
+    image: mcp_tools:latest
+    container_name: chatbox_mcp
+    restart: unless-stopped
+    networks:
+      - ai-tools
+      - runner_ctl
+    environment:
+      - MCP_FILES_ROOT=/workspace
+      - SEARXNG_URL=http://searxng:8080
+      - RUNNER_URL=http://sandbox-runner:8080
+      - RUNNER_TOKEN=${RUNNER_TOKEN:?set RUNNER_TOKEN in .env}
+    volumes:
+      - /home/ai-worker/mcp_server/mcp-workspace:/workspace:rw
+    command:
+      - python
+      - -c
+      - |
+        import sys
+        sys.path.insert(0, '/app')
+        import server
+        from mcp.server.transport_security import TransportSecuritySettings
+        server.mcp.settings.host = '0.0.0.0'
+        server.mcp.settings.port = 8001
+        server.mcp.settings.transport_security = TransportSecuritySettings(enable_dns_rebinding_protection=False)
+        server.mcp.run(transport='streamable-http')
+
+networks:
+  ai-tools:
+    external: true
+  runner_ctl:
+    external: true       # created by mcp_tools/runner
+    name: runner_ctl
