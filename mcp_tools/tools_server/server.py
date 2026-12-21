@@ -37,6 +37,7 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+from pyflakes import api as pyflakes_api
 from collections import Counter, deque
 from datetime import datetime
 from html.parser import HTMLParser
@@ -1757,6 +1758,344 @@ def remove_extracted(path: str) -> dict[str, str]:
     shutil.rmtree(target)
     return {"deleted": target.relative_to(WORKSPACE_ROOT).as_posix()}
 
+# ---------------------------------------------------------------------------
+# Paste into server.py, above the `if __name__ == "__main__":` block.
+# Needs nothing new: ast, hashlib, _read_code_file, _workspace_path, MAX_FILE_BYTES already exist.
+# ---------------------------------------------------------------------------
+
+
+@mcp.tool()
+def outline_code(path: str) -> dict[str, object]:
+    """List the top-level definitions of a Python file with exact line ranges.
+
+    The file is PARSED, never run, so it works even when its imports (PIL, prompt_toolkit,
+    etc.) are not installed here. Each symbol has kind, name, start_line, end_line (decorators
+    included) and lines. Classes also list their methods. Use these ranges with copy_lines
+    and edit_lines. Comments and blank lines between symbols belong to no symbol: they are
+    not in any range, so include them yourself when you move code.
+    """
+    target, content, digest = _read_code_file(path)
+    if target.suffix.lower() not in (".py", ".pyw"):
+        raise ValueError("outline_code only supports Python (.py) files.")
+    try:
+        tree = ast.parse(content, filename=target.name)
+    except SyntaxError as exc:
+        raise ValueError(f"Cannot parse {target.name}: {exc.msg} (line {exc.lineno})") from exc
+
+    symbols: list[dict[str, object]] = []
+    for node in tree.body:
+        entry: dict[str, object]
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            is_class = isinstance(node, ast.ClassDef)
+            entry = {"kind": "class" if is_class else "function", "name": node.name}
+            if is_class:
+                entry["methods"] = [
+                    member.name for member in node.body
+                    if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef))
+                ]
+            start = min([node.lineno, *(d.lineno for d in node.decorator_list)])
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            entry = {
+                "kind": "import",
+                "name": ", ".join(alias.asname or alias.name for alias in node.names),
+            }
+            start = node.lineno
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            names = sorted({
+                sub.id for target_node in targets for sub in ast.walk(target_node)
+                if isinstance(sub, ast.Name)
+            })
+            entry = {"kind": "assignment", "name": ", ".join(names)}
+            start = node.lineno
+        else:
+            entry = {"kind": "statement", "name": type(node).__name__}
+            start = node.lineno
+        end = node.end_lineno or start
+        entry.update({"start_line": start, "end_line": end, "lines": end - start + 1})
+        symbols.append(entry)
+
+    return {
+        "path": target.relative_to(WORKSPACE_ROOT).as_posix(),
+        "sha256": digest,
+        "total_lines": len(content.splitlines()),
+        "symbols": symbols,
+        "note": "Parsed, not executed. Top-level symbols only; pass the sha256 to copy_lines or edit_lines.",
+    }
+
+
+@mcp.tool()
+def copy_lines(
+    source: str,
+    start_line: int,
+    end_line: int,
+    expected_sha256: str,
+    destination: str,
+) -> dict[str, object]:
+    """Append an exact range of lines from one workspace file to the end of another, verbatim.
+
+    Use line numbers and the sha256 from outline_code or view_code for the SOURCE. The
+    destination must be an existing folder; the file is created if it does not exist. Line
+    endings are kept, and a missing newline is added where needed so the copy never runs two
+    lines together. The source is not changed. To move code, copy it, then delete the original
+    with edit_lines (delete bottom-up, or re-outline after each deletion, because line
+    numbers shift).
+    """
+    if start_line < 1 or end_line < start_line:
+        raise ValueError("Use a valid one-based line range (start_line <= end_line).")
+    src, content, digest = _read_code_file(source)
+    if digest.lower() != expected_sha256.lower():
+        raise ValueError(
+            f"Source changed since it was viewed. Current SHA-256 is {digest}; "
+            "outline or view it again before copying."
+        )
+    lines = content.splitlines(keepends=True)
+    if end_line > len(lines):
+        raise ValueError(f"end_line {end_line} is past the end of the source ({len(lines)} lines).")
+
+    dst = _workspace_path(destination)
+    if dst == src:
+        raise ValueError("Source and destination must be different files.")
+    if not dst.parent.is_dir():
+        raise ValueError("Destination folder does not exist; create it first.")
+    if dst.exists() and not dst.is_file():
+        raise ValueError("Destination is not a regular file.")
+
+    newline = "\r\n" if "\r\n" in content else "\n"
+    block = "".join(lines[start_line - 1 : end_line])
+    if not block.endswith(("\n", "\r")):
+        block += newline
+
+    existing = dst.read_bytes() if dst.exists() else b""
+    try:
+        existing_text = existing.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError("Destination is not UTF-8 text.") from exc
+    prefix = newline if existing_text and not existing_text.endswith(("\n", "\r")) else ""
+    addition = (prefix + block).encode("utf-8")
+    if len(existing) + len(addition) > MAX_FILE_BYTES:
+        raise ValueError("Copying would make the destination exceed the 1 MB limit; nothing was copied.")
+
+    with dst.open("ab") as file:
+        file.write(addition)
+    final = dst.read_bytes()
+    return {
+        "source": src.relative_to(WORKSPACE_ROOT).as_posix(),
+        "destination": dst.relative_to(WORKSPACE_ROOT).as_posix(),
+        "lines_copied": end_line - start_line + 1,
+        "destination_total_lines": len(final.decode("utf-8").splitlines()),
+        "destination_sha256": hashlib.sha256(final).hexdigest(),
+    }
+
+# ---------------------------------------------------------------------------
+# Paste into server.py above the `if __name__ == "__main__":` block.
+#
+# 1. Add to the imports at the top of server.py:
+#        from pyflakes import api as pyflakes_api
+# 2. Add to the MCP Dockerfile (tools_server), in the pip install line:
+#        "pyflakes==4.1.0"
+#    then rebuild with: docker compose up -d --build   (run from tools_server)
+# ---------------------------------------------------------------------------
+
+LINT_ERROR_RULES = {"UndefinedName", "UndefinedExport", "UndefinedLocal", "SyntaxError", "InternalError"}
+LINT_SKIP_DIRS = {".git", "__pycache__", ".venv", "node_modules", ".pytest_cache",
+                  ".extracted", ".edit_backups", "loop_reports"}
+LINT_MAX_FILES = 200
+LINT_MAX_FINDINGS_PER_FILE = 50
+
+
+class _PyflakesCollector:
+    """Receives pyflakes messages. Parses only; nothing from the file is executed."""
+
+    def __init__(self) -> None:
+        self.findings: list[dict[str, object]] = []
+
+    def _add(self, rule: str, line: int, column: int, message: str) -> None:
+        self.findings.append({
+            "line": line,
+            "column": column,
+            "severity": "error" if rule in LINT_ERROR_RULES else "warning",
+            "rule": rule,
+            "message": message[:300],
+        })
+
+    def flake(self, message) -> None:
+        text = message.message % message.message_args
+        self._add(type(message).__name__, message.lineno, message.col + 1, text)
+
+    def syntaxError(self, filename, msg, lineno, offset, text) -> None:
+        self._add("SyntaxError", lineno or 0, offset or 0, str(msg))
+
+    def unexpectedError(self, filename, msg) -> None:
+        self._add("InternalError", 0, 0, str(msg))
+
+
+def _lint_one(relative_path: str) -> list[dict[str, object]]:
+    try:
+        _, content, _ = _read_code_file(relative_path)
+    except ValueError as exc:
+        return [{"line": 0, "column": 0, "severity": "error", "rule": "ReadError", "message": str(exc)}]
+    collector = _PyflakesCollector()
+    pyflakes_api.check(content, relative_path, collector)
+    collector.findings.sort(key=lambda item: (int(item["line"]), int(item["column"])))
+    return collector.findings
+
+
+@mcp.tool()
+def lint_code(path: str = ".") -> dict[str, object]:
+    """Static checks with pyflakes: undefined names, unused imports, redefinitions, syntax errors.
+
+    Give a .py file, or a folder to check every Python file under it (up to 200 files).
+    Files are PARSED, never run, so missing third-party packages do not matter here.
+    severity "error" means the code will fail at runtime (for example a name that is used but
+    no longer imported after code was moved to another file). "warning" means dead or suspicious
+    code. These are parser findings: a clean result does not prove the code is correct.
+    """
+    target = _workspace_path(path, allow_root=True)
+    if target.is_file():
+        if target.suffix.lower() != ".py":
+            raise ValueError("lint_code only checks Python (.py) files.")
+        files = [target]
+    elif target.is_dir():
+        files = []
+        for candidate in sorted(target.rglob("*.py")):
+            if candidate.is_symlink() or not candidate.is_file():
+                continue
+            if any(part in LINT_SKIP_DIRS for part in candidate.relative_to(target).parts):
+                continue
+            files.append(candidate)
+        if not files:
+            raise ValueError("No Python files found in that folder.")
+        if len(files) > LINT_MAX_FILES:
+            raise ValueError(f"Folder has more than {LINT_MAX_FILES} Python files; lint a subfolder.")
+    else:
+        raise ValueError("Path must be a Python file or a folder in the workspace.")
+
+    reports: list[dict[str, object]] = []
+    errors = warnings = clean = 0
+    for file in files:
+        relative = file.relative_to(WORKSPACE_ROOT).as_posix()
+        findings = _lint_one(relative)
+        for item in findings:
+            if item["severity"] == "error":
+                errors += 1
+            else:
+                warnings += 1
+        if not findings:
+            clean += 1
+            continue
+        shown = findings[:LINT_MAX_FINDINGS_PER_FILE]
+        reports.append({
+            "path": relative,
+            "findings": shown,
+            "more_findings": len(findings) - len(shown),
+        })
+    return {
+        "files_checked": len(files),
+        "files_clean": clean,
+        "errors": errors,
+        "warnings": warnings,
+        "reports": reports,
+        "note": "Static analysis only. The code was parsed, not run.",
+    }
+
+# ---------------------------------------------------------------------------
+# Paste into server.py above the `if __name__ == "__main__":` block.
+#
+# Needs one new import at the top of server.py:
+#        import shutil          (already present; nothing to add if it is)
+#        import subprocess      (already present)
+# Dockerfile (tools_server), in the same pip install line as pyflakes:
+#        "ruff==0.16.9"
+# ---------------------------------------------------------------------------
+
+RUFF_DEFAULT_SELECT = "E4,E7,E9,F"          # ruff's own default set: imports, statements, syntax, pyflakes
+RUFF_SELECT_PATTERN = re.compile(r"^[A-Z]{1,4}[0-9]{0,3}(,[A-Z]{1,4}[0-9]{0,3}){0,19}$")
+RUFF_TIMEOUT_SECONDS = 60
+RUFF_MAX_VIOLATIONS = 300
+# Codes that mean the code is broken or will fail at runtime. Everything else is a warning.
+RUFF_ERROR_CODES = {"F821", "F822", "F823", "F831", "invalid-syntax"}
+
+
+def _ruff_binary() -> str:
+    binary = shutil.which("ruff")
+    if not binary:
+        raise ValueError("ruff is not installed in this image. Rebuild tools_server with ruff pinned.")
+    return binary
+
+
+@mcp.tool()
+def ruff_check(path: str = ".", select: str = RUFF_DEFAULT_SELECT, ignore: str = "") -> dict[str, object]:
+    """Run ruff (fast linter) over a Python file or folder. Reports bugs and style problems.
+
+    select: comma-separated rule codes or prefixes to enable (default E4,E7,E9,F: the same
+      checks pyflakes makes, plus syntax errors). Examples: "B" for bugbear bug patterns,
+      "E501" for long lines, "UP" for modernization. ignore: codes to skip.
+    Runs with --isolated, so no project configuration file is read. Nothing is fixed or run.
+    Severity "error" is for syntax errors and undefined-name codes (F821 and similar); others are warnings.
+    """
+    if not RUFF_SELECT_PATTERN.match(select.replace(" ", "")):
+        raise ValueError("select must be comma-separated rule codes, e.g. E4,F or B.")
+    if ignore and not RUFF_SELECT_PATTERN.match(ignore.replace(" ", "")):
+        raise ValueError("ignore must be comma-separated rule codes, e.g. E501.")
+    target = _workspace_path(path, allow_root=True)
+    if not (target.is_file() or target.is_dir()):
+        raise ValueError("Path must be a file or folder in the workspace.")
+    if target.is_file() and target.suffix.lower() != ".py":
+        raise ValueError("ruff_check only checks Python (.py) files.")
+
+    command = [
+        _ruff_binary(), "check", "--isolated", "--no-cache", "--no-fix",
+        "--output-format", "json",
+        "--extend-exclude", ".extracted,.edit_backups,loop_reports,.venv,node_modules",
+        "--select", select.replace(" ", ""),
+    ]
+    if ignore:
+        command += ["--ignore", ignore.replace(" ", "")]
+    command.append(target.relative_to(WORKSPACE_ROOT).as_posix() if target != WORKSPACE_ROOT else ".")
+
+    try:
+        process = subprocess.run(
+            command, cwd=WORKSPACE_ROOT, capture_output=True, text=True,
+            timeout=RUFF_TIMEOUT_SECONDS, check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError(f"ruff did not finish within {RUFF_TIMEOUT_SECONDS} seconds.") from exc
+    if process.returncode not in (0, 1):
+        raise ValueError(f"ruff failed: {process.stderr.strip()[:500]}")
+    try:
+        raw = json.loads(process.stdout or "[]")
+    except json.JSONDecodeError as exc:
+        raise ValueError("ruff returned output that could not be read.") from exc
+
+    violations: list[dict[str, object]] = []
+    for item in raw:
+        code = str(item.get("code") or "")
+        filename = Path(str(item.get("filename", "")))
+        try:
+            relative = filename.resolve().relative_to(WORKSPACE_ROOT).as_posix()
+        except ValueError:
+            continue  # never report anything outside the workspace
+        location = item.get("location") or {}
+        violations.append({
+            "path": relative,
+            "line": int(location.get("row") or 0),
+            "column": int(location.get("column") or 0),
+            "code": code,
+            "severity": "error" if (code in RUFF_ERROR_CODES or code.startswith("E9")) else "warning",
+            "message": str(item.get("message", ""))[:300],
+        })
+    violations.sort(key=lambda v: (str(v["path"]), int(v["line"]), int(v["column"])))
+    errors = sum(1 for v in violations if v["severity"] == "error")
+    return {
+        "select": select.replace(" ", ""),
+        "total": len(violations),
+        "errors": errors,
+        "warnings": len(violations) - errors,
+        "violations": violations[:RUFF_MAX_VIOLATIONS],
+        "truncated": len(violations) > RUFF_MAX_VIOLATIONS,
+        "note": "Static analysis only. Nothing was fixed or executed.",
+    }
 
 if __name__ == "__main__":
     mcp.run(transport="stdio")

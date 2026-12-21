@@ -41,8 +41,3 @@ The token hash must match the MCP server's. The network must list both container
 ## Notes
 - `SANDBOX_RUNTIME=runc`. Install gVisor later and switch to `runsc` for stronger isolation.
 - Start this stack before `tools_server`.
-
-## Create new secret - This secret should be copied to the tools_server/ directory
-## It is used by both the Runner and the MCP server
-- `echo "RUNNER_TOKEN=$(openssl rand -hex 32)" > .env`     # overwrites .env; move any other entries back in
-- `chmod 600 .env`

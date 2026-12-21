@@ -10,7 +10,7 @@ services:
       - runner_ctl
     environment:
       - RUNNER_TOKEN=${RUNNER_TOKEN:?set RUNNER_TOKEN in .env}
-      - SANDBOX_RUNTIME=runc
+      - SANDBOX_RUNTIME=runsc
       - SANDBOX_PYTHON_IMAGE=sandbox-python:libs
       - JOBS_DIR=/srv/sandbox-jobs
     volumes:

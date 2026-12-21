@@ -1,0 +1,43 @@
+name: egress
+
+networks:
+  sandbox_net:
+    name: sandbox_net
+    internal: true            # no route out of the host
+    driver_opts:
+      com.docker.network.bridge.name: br-sandbox
+    ipam:
+      config:
+        - subnet: 172.30.10.0/24
+
+  egress_net:
+    name: egress_net
+    driver_opts:
+      com.docker.network.bridge.name: br-egress
+    ipam:
+      config:
+        - subnet: 172.30.20.0/24
+
+services:
+  egress-proxy:
+    image: ubuntu/squid:latest        # or a pinned tag you have reviewed
+    container_name: egress-proxy
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /run
+      - /var/run/squid:uid=13,gid=13,mode=0755
+      - /var/spool/squid:uid=13,gid=13,mode=0755
+      - /var/log/squid:uid=13,gid=13,mode=0755
+    volumes:
+      - ./squid.conf:/etc/squid/squid.conf:ro
+    networks:
+      sandbox_net:
+        ipv4_address: 172.30.10.10
+      egress_net:
+        ipv4_address: 172.30.20.10
+    cap_drop: [ALL]
+    cap_add: [SETUID, SETGID, CHOWN, DAC_OVERRIDE]   # what Squid needs to drop privileges
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    pids_limit: 128
